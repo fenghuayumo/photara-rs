@@ -361,6 +361,35 @@ void BlenderSession::stamp_view_layer_metadata(Scene *scene, const string &view_
 
 void BlenderSession::render(blender::Depsgraph &b_depsgraph_)
 {
+#ifdef WITH_PHOTARA_REALTIME
+  auto scene_ptr = RNA_id_pointer_create(DEG_get_original_id(&b_scene->id));
+  auto settings = RNA_pointer_get(&scene_ptr, "photara_native");
+  const int frame = b_scene->r.cfra;
+  if ((b_engine.flag & blender::RE_ENGINE_ANIMATION) &&
+      get_boolean(settings, "photara_realtime") && frame == b_render->sfra)
+  {
+    const int history_frames = get_int(settings, "photara_history_samples");
+    const int first_history_frame = max(1, frame - history_frames);
+    for (int history_frame = first_history_frame; history_frame < frame; ++history_frame) {
+      RE_engine_frame_set(&b_engine, history_frame, 0.0f);
+      reset_session(*b_data, b_depsgraph_);
+      render_frame(b_depsgraph_, true);
+      if (session->progress.get_cancel() || session->progress.get_error()) {
+        RE_engine_frame_set(&b_engine, frame, 0.0f);
+        return;
+      }
+    }
+    if (first_history_frame < frame) {
+      RE_engine_frame_set(&b_engine, frame, 0.0f);
+      reset_session(*b_data, b_depsgraph_);
+    }
+  }
+#endif
+  render_frame(b_depsgraph_, false);
+}
+
+void BlenderSession::render_frame(blender::Depsgraph &b_depsgraph_, const bool discard_output)
+{
   b_depsgraph = &b_depsgraph_;
 
   if (session->progress.get_cancel()) {
@@ -369,10 +398,11 @@ void BlenderSession::render(blender::Depsgraph &b_depsgraph_)
   }
 
   /* Create driver to write out render results. */
-  ensure_display_driver_if_needed();
-  session->set_output_driver(make_unique<BlenderOutputDriver>(b_engine));
-
-  session->full_buffer_written_cb = [&](string_view filename) { full_buffer_written(filename); };
+  if (!discard_output) {
+    ensure_display_driver_if_needed();
+    session->set_output_driver(make_unique<BlenderOutputDriver>(b_engine));
+    session->full_buffer_written_cb = [&](string_view filename) { full_buffer_written(filename); };
+  }
 
   blender::ViewLayer &b_view_layer = *DEG_get_evaluated_view_layer(b_depsgraph);
 
@@ -403,7 +433,6 @@ void BlenderSession::render(blender::Depsgraph &b_depsgraph_)
   blender::PointerRNA realtime_settings = RNA_pointer_get(&realtime_scene, "photara_native");
   const bool realtime = get_boolean(realtime_settings, "photara_realtime");
   const int history_limit = get_int(realtime_settings, "photara_history_samples");
-  const int warmup = get_int(realtime_settings, "photara_warmup_frames");
   const int revision = get_int(realtime_settings, "photara_history_revision");
 #endif
 
@@ -503,7 +532,7 @@ void BlenderSession::render(blender::Depsgraph &b_depsgraph_)
      * (or if we are rendering the last view). See #58142/D4239 for discussion.
      */
     const bool can_free_cache = (view_index == num_views - 1);
-    if (can_free_cache) {
+    if (can_free_cache && !discard_output) {
       sync->free_data_after_sync(*b_depsgraph);
     }
 
@@ -512,7 +541,7 @@ void BlenderSession::render(blender::Depsgraph &b_depsgraph_)
     /* Attempt to free all data which is held by Blender side, since at this
      * point we know that we've got everything to render current view layer.
      */
-    if (can_free_cache) {
+    if (can_free_cache && !discard_output) {
       free_blender_memory_if_possible();
     }
 
@@ -536,7 +565,6 @@ void BlenderSession::render(blender::Depsgraph &b_depsgraph_)
 
 #ifdef WITH_PHOTARA_REALTIME
     bool reuse = false;
-    int iterations = 1;
     const int base_seed = scene->integrator->get_seed();
     if (realtime) {
       if (scene->camera->get_camera_type() != CAMERA_PERSPECTIVE || denoise_params.upscale_factor != 1.0f) {
@@ -565,8 +593,6 @@ void BlenderSession::render(blender::Depsgraph &b_depsgraph_)
       effective_session_params.use_auto_tile = false;
       effective_session_params.use_sample_subset = false;
       effective_session_params.time_limit = 0;
-      // A still and the first animation frame warm history without saving extra files.
-      iterations = !reuse ? warmup + 1 : 1;
       for (const PassType type : {PASS_POSITION, PASS_NORMAL, PASS_ROUGHNESS, PASS_OBJECT_ID}) {
         if (!Pass::contains(scene->passes, type)) {
           Pass *pass = scene->create_node<Pass>(); pass->set_type(type);
@@ -584,14 +610,13 @@ void BlenderSession::render(blender::Depsgraph &b_depsgraph_)
       session->set_frame_reconstruction({});
       realtime_history.free_gpu(); realtime_history_valid = false;
     }
-    for (int iteration = 0; iteration < iterations; ++iteration) {
-      if (realtime) {
+    if (realtime) {
         const uint index = uint(realtime_history.frame_index++);
         scene->integrator->set_seed(index ? int(hash_uint2(uint(base_seed), index) & 0x7fffffff) : base_seed);
         scene->integrator->set_aa_samples(effective_session_params.samples);
         // The explicit bounded ring owns cross-output history, independent of denoiser.
         session->set_denoise_temporal_history(use_dlss ? std::make_shared<DenoiseTemporalHistory>() : nullptr);
-      }
+    }
 #endif
 
     /* Update session itself. */
@@ -606,15 +631,13 @@ void BlenderSession::render(blender::Depsgraph &b_depsgraph_)
     session->wait();
 
 #ifdef WITH_PHOTARA_REALTIME
-      if (session->progress.get_cancel() || session->progress.get_error()) {
-        realtime_history.clear(); realtime_history_valid = false; break;
+    if (realtime) {
+      realtime_history_valid = !session->progress.get_cancel() && !session->progress.get_error();
+      if (!realtime_history_valid) {
+        realtime_history.clear();
       }
-      if (realtime) {
-        realtime_history_valid = true;
-        effective_session_params.reset_neeat = false;
-        LOG_INFO << "Photara RealTime: frame=" << realtime_last_frame << " iteration=" << iteration
-                 << " spp=" << effective_session_params.samples << " history=" << realtime_history.stored_frames();
-      }
+      LOG_INFO << "Photara RealTime: frame=" << realtime_last_frame << " preroll=" << discard_output
+               << " spp=" << effective_session_params.samples << " history=" << realtime_history.stored_frames();
     }
 #endif
 
@@ -634,7 +657,9 @@ void BlenderSession::render(blender::Depsgraph &b_depsgraph_)
   }
 
   /* add metadata */
-  stamp_view_layer_metadata(scene, b_rlay_name);
+  if (!discard_output) {
+    stamp_view_layer_metadata(scene, b_rlay_name);
+  }
 
   /* free result without merging */
   RE_engine_end_result(&b_engine, b_rr, true, false, false);

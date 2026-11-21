@@ -71,10 +71,6 @@ class PhotaraSceneSettings(bpy.types.PropertyGroup):
         name="History Frames", default=8, min=0, max=64,
         description="Maximum previous raw frames used by GPU reprojection; does not change Samples",
     )
-    realtime_warmup_frames: bpy.props.IntProperty(
-        name="Warm-up Frames", default=8, min=0, max=256,
-        description="Additional internal frames before a still or the first animation frame; only the last is saved",
-    )
     realtime_neeat: bpy.props.BoolProperty(name="NEE-AT", default=True, update=update_render_settings)
     realtime_neeat_mode: bpy.props.EnumProperty(
         name="Light Sampling",

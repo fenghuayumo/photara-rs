@@ -24,7 +24,6 @@ scene.render.resolution_y = 72
 settings.render_mode = 'REALTIME'
 settings.samples = 4
 settings.history_samples = 2
-settings.realtime_warmup_frames = 2
 settings.denoise = False
 out = ROOT / 'test_outputs/blender_realtime'
 out.mkdir(parents=True, exist_ok=True)
@@ -46,17 +45,21 @@ scene.render.image_settings.file_format = 'PNG'
 scene.render.filepath = str(out / 'still.png')
 bpy.ops.render.render(write_still=True)
 assert (out / 'still.png').exists()
-assert captures[-1]['gpu_updates'] >= 3, captures
-assert captures[-1]['max_history_frames'] == 2, captures
+assert captures[-1]['gpu_updates'] == 1, captures
+assert captures[-1]['max_history_frames'] == 0, captures
+assert not hasattr(settings, 'realtime_warmup_frames')
 scene.camera.keyframe_insert(data_path='location', frame=1)
 scene.camera.location.x += 0.05
-scene.camera.keyframe_insert(data_path='location', frame=3)
-scene.frame_start, scene.frame_end = 1, 3
-scene.render.filepath = str(out / 'sequence_')
+scene.camera.keyframe_insert(data_path='location', frame=5)
+scene.frame_start, scene.frame_end = 3, 5
+scene.render.filepath = str(out / 'preroll_sequence_')
 captures.clear()
 bpy.ops.render.render(animation=True)
 assert len(captures) == 3, captures
-assert all((out / f'sequence_{i:04d}.png').exists() for i in range(1, 4))
+assert all((out / f'preroll_sequence_{i:04d}.png').exists() for i in range(3, 6))
+assert all(not (out / f'preroll_sequence_{i:04d}.png').exists() for i in (1, 2))
+assert captures[0]['gpu_updates'] - 1 == 3, captures
+assert captures[0]['cross_frame_pixels'] > 0, captures
 assert captures[-1]['gpu_updates'] - captures[0]['gpu_updates'] == 2, captures
 assert captures[-1]['reused_pixels'] > 0, captures
 sequence = captures.copy()
@@ -84,8 +87,8 @@ for denoiser in ('OPTIX', 'OPENIMAGEDENOISE', 'DLSS'):
     scene.render.filepath = str(out / f'still_{denoiser}.png')
     bpy.ops.render.render(write_still=True)
     assert (out / f'still_{denoiser}.png').exists()
-    assert captures[-1]['gpu_updates'] >= 3, captures[-1]
-    assert captures[-1]['reused_pixels'] > 0, captures[-1]
+    assert captures[-1]['stored_frames'] == 1, captures[-1]
+    assert captures[-1]['reused_pixels'] == 0, captures[-1]
 
 settings.render_mode = 'REFERENCE'
 settings.samples = 4

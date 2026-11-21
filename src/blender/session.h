@@ -63,6 +63,7 @@ class BlenderSession {
 
   /* offline render */
   void render(blender::Depsgraph &b_depsgraph);
+  void render_frame(blender::Depsgraph &b_depsgraph, bool discard_output);
 
   void render_frame_finish();
 

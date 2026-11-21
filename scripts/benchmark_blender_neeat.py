@@ -20,11 +20,10 @@ parser.add_argument('--width', type=int, default=640)
 parser.add_argument('--height', type=int, default=360)
 parser.add_argument('--samples', type=int, default=4)
 parser.add_argument('--reference-samples', type=int, default=256)
-parser.add_argument('--warmup', type=int, default=8)
 parser.add_argument('--repeats', type=int, default=1)
 args = parser.parse_args(sys.argv[sys.argv.index('--') + 1:])
 assert min(args.width, args.height, args.samples, args.reference_samples) > 0
-assert args.warmup >= 0 and args.repeats > 0
+assert args.repeats > 0
 args.output.mkdir(parents=True, exist_ok=True)
 addon_utils.enable('photara_rs_engine')
 from photara_rs_engine import native_backend, native_engine
@@ -59,7 +58,6 @@ p = scene.photara_rs
 p.denoise = False
 p.adaptive_sampling = False
 p.history_samples = 0
-p.realtime_warmup_frames = args.warmup
 p.seed = 42
 reports = {}
 timings = []
@@ -79,10 +77,10 @@ metadata = dict(source=bpy.data.filepath, camera=scene.camera.name,
                 lights=dict(collections.Counter(o.data.type for o in scene.objects
                                                 if o.type == 'LIGHT')),
                 width=args.width, height=args.height, samples=args.samples,
-                reference_samples=args.reference_samples, warmup=args.warmup, repeats=args.repeats,
+                reference_samples=args.reference_samples, repeats=args.repeats,
                 denoise=False, history_frames=0, frame_pixel_jitter=False,
-                timing_scope='native render including sync, warm-up and reconstruction; excludes file writes',
-                limitations='Independent warmed stills; timings include training and are not steady-frame throughput')
+                timing_scope='native render including sync and tracing; excludes file writes',
+                limitations='Independent stills; timings are not steady-frame throughput')
 arrays = {}
 for name, mode, samples, neeat in (
         ('reference', 'REFERENCE', args.reference_samples, False),

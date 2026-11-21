@@ -44,7 +44,6 @@ p = scene.photara_rs
 p.render_mode = 'REALTIME'
 p.samples = 8
 p.history_samples = 8
-p.realtime_warmup_frames = 8
 p.realtime_neeat = True
 p.realtime_neeat_mode = 'HYBRID'
 p.denoise = SCENE_TEST

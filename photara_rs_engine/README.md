@@ -13,8 +13,6 @@ under **Render**:
 
 - **Samples** is the new SPP per output frame; history does not increase this budget.
 - **History Frames** bounds the previous raw frames available to GPU reprojection (0 disables it).
-- **Warm-up Frames** adds internal frames before a still or whenever animation history
-  resets. Only the final image for that timeline frame is saved.
 - **NEE-AT** enables RealTime's adaptive light selection.
 - **Reset History** discards history before the next output frame.
 
@@ -30,7 +28,6 @@ p = scene.photara_rs
 p.render_mode = 'REALTIME'
 p.samples = 4
 p.history_samples = 8
-p.realtime_warmup_frames = 8
 p.denoiser = 'OPTIX'  # OPENIMAGEDENOISE and DLSS also supported
 scene.render.filepath = '//frames/camera_'
 bpy.ops.render.render(animation=True)
@@ -38,10 +35,11 @@ bpy.ops.render.render(animation=True)
 
 Persistent Data is enabled automatically and remains enabled when switching back
 to Reference; it retains the renderer/GPU context between animation frames.
-Each render job starts fresh. Consecutive camera-only frames preserve history;
-frame jumps, camera-object cuts, scene edits, a manual reset, or a history-limit
-change invalidate it. Non-camera dependency-graph updates conservatively clear
-history; animated geometry/materials/lights can therefore trigger more warm-up work.
+At the start of an animation, RealTime can preload up to History Frames earlier
+timeline frames, starting no earlier than frame 1. These frames stay out of the
+output. Each requested frame and standalone still renders once. Consecutive
+frames can reuse history through matching pixels. Camera cuts, topology changes
+and a manual reset can clear history during the animation.
 Multiple layers use separate resets rather than sharing radiance across layers.
 
 Reprojection runs on GPU before denoising, using the shared bounded raw-frame

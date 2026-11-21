@@ -78,7 +78,6 @@ class RENDER_PT_photara_render(PhotaraButtonsPanel, bpy.types.Panel):
         settings = context.scene.photara_rs
         if settings.render_mode == 'REALTIME':
             layout.prop(settings, 'history_samples')
-            layout.prop(settings, 'realtime_warmup_frames')
             layout.label(text='Samples are per output frame; history is separate')
             layout.label(text='Persistent Data is enabled for GPU history')
             layout.prop(settings, 'samples')

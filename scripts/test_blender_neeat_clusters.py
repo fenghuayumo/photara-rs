@@ -35,7 +35,6 @@ p = scene.photara_rs
 p.denoise = False
 p.adaptive_sampling = False
 p.history_samples = 0
-p.realtime_warmup_frames = 2 if STRESS else 16
 p.max_bounces = 2
 
 material = bpy.data.materials.new('emitter')

@@ -90,7 +90,6 @@ def _configure(scene):
         native['_photara_initialized'] = True
     values = dict(
         photara_realtime=realtime, photara_history_samples=settings.history_samples,
-        photara_warmup_frames=settings.realtime_warmup_frames,
         photara_neeat=settings.realtime_neeat,
         photara_neeat_tree_fraction=0.0 if settings.realtime_neeat_mode == 'PURE' else 0.25,
         photara_history_revision=settings.history_revision,
