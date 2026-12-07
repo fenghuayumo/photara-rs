@@ -2,10 +2,10 @@
 layout(local_size_x=256) in;
 layout(set=0,binding=0,std430) buffer Pixels { uvec2 pixels[]; };
 layout(set=0,binding=1,std430) buffer History { vec4 history[]; };
-layout(push_constant) uniform Parameters { uint size; uint old_samples; uint new_samples; } parameters;
+layout(push_constant) uniform Parameters { uint pixel_count; uint old_samples; uint new_samples; } parameters;
 void main() {
   uint i = gl_GlobalInvocationID.x;
-  if (i >= parameters.size * parameters.size) return;
+  if (i >= parameters.pixel_count) return;
   uvec2 bits = pixels[i];
   vec4 current = vec4(unpackHalf2x16(bits.x), unpackHalf2x16(bits.y));
   // Branch explicitly: uninitialized history must never participate in frame 1.

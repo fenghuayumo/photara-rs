@@ -308,8 +308,8 @@ enum PathRayFlag : uint32_t {
 
   /* Path has associated wavelength. */
   PATH_RAY_SPECTRAL = (1U << 27U),
-  /* Eligible primary flat, static, pure mirror for the single guide-plane prototype. */
-  /* Bit 28 is reserved (retired mirror-only guidance). */
+  /* Stable Planes already wrote the albedo and normal for this sample. */
+  PATH_RAY_DENOISING_SPECULAR_GUIDES = (1U << 28U),
 };
 
 // 8bit enum, just in case we need to move more variables in it
@@ -501,6 +501,7 @@ enum DenoisingPassFlag {
   /* Whether to use roughness-based weighting for the albedo or split by the BSDF type. */
   DENOISING_PASS_USE_ALBEDO_ROUGHNESS_WEIGHTING = (1 << 1),
   DENOISING_PASS_STABLE_PLANES = (1 << 2),
+  DENOISING_PASS_OPTIX_SPECULAR_GUIDES = (1 << 3),
 };
 
 /* Closure Filter */

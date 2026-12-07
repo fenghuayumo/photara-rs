@@ -493,6 +493,9 @@ void Film::device_update(Device *device, DeviceScene *dscene, Scene *scene)
   if (use_stable_planes(scene)) {
     kfilm->denoising_pass_options_flag |= DENOISING_PASS_STABLE_PLANES;
   }
+  if (use_optix_specular_guides(scene)) {
+    kfilm->denoising_pass_options_flag |= DENOISING_PASS_OPTIX_SPECULAR_GUIDES;
+  }
   if (denoising_pass_follow_reflections) {
     kfilm->denoising_pass_options_flag |= DENOISING_PASS_FOLLOW_REFLECTIONS;
   }
@@ -566,6 +569,15 @@ bool Film::use_stable_planes(const Scene *scene) const
          !std::any_of(scene->objects.begin(), scene->objects.end(), [](const Object *object) {
            return object->get_is_shadow_catcher() && !object->get_geometry()->is_light();
          });
+}
+
+bool Film::use_optix_specular_guides(const Scene *scene) const
+{
+  const Integrator *integrator = scene->integrator;
+  return denoising_pass_follow_reflections && integrator->get_use_denoise() &&
+         integrator->get_denoiser_type() == DENOISER_OPTIX &&
+         (integrator->get_denoiser_passes() & DENOISER_PASS_ALBEDO) &&
+         scene->device->info.type == DEVICE_OPTIX;
 }
 
 void Film::update_passes(Scene *scene)
@@ -890,7 +902,7 @@ uint64_t Film::get_kernel_features(const Scene *scene) const
     }
   }
 
-  if (use_stable_planes(scene) &&
+  if ((use_stable_planes(scene) || use_optix_specular_guides(scene)) &&
       (kernel_features & KERNEL_FEATURE_DENOISING)) {
     kernel_features |= KERNEL_FEATURE_NODE_RAYTRACE | KERNEL_FEATURE_STABLE_PLANES;
   }

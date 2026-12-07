@@ -13,10 +13,12 @@
 #include <condition_variable>
 #include <cstdio>
 #include <fstream>
+#include <iomanip>
 #include <stdexcept>
 #include <thread>
 #include <vector>
 
+#include "app/photara_sequence.h"
 #include "app/photara_xml.h"
 #include "app/viewer_presenter.h"
 #include "device/device.h"
@@ -115,13 +117,14 @@ class RenderCompletion {
 
 class ViewerDisplay final : public DisplayDriver {
   ViewerPresenter &presenter_;
-  int size_;
+  int width_, height_;
 
  public:
   int updates = 0;
   bool fallback_requested = false;
   std::chrono::steady_clock::time_point ready;
-  explicit ViewerDisplay(ViewerPresenter &presenter, int size) : presenter_(presenter), size_(size)
+  ViewerDisplay(ViewerPresenter &presenter, int width, int height)
+      : presenter_(presenter), width_(width), height_(height)
   {
     graphics_interop_buffer_.assign(GraphicsInteropDevice::VULKAN,
                                     reinterpret_cast<int64_t>(presenter_.export_handle()),
@@ -137,7 +140,7 @@ class ViewerDisplay final : public DisplayDriver {
   }
   bool update_begin(const Params &, int width, int height) override
   {
-    if (width != size_ || height != size_) {
+    if (width != width_ || height != height_) {
       return false;
     }
     presenter_.interop_mutex.lock();
@@ -194,7 +197,7 @@ struct Viewer {
   float neeat_tree_fraction = 0.25f;
   int texture_lod_override = -1;
   int mouse_x = 0, mouse_y = 0;
-  int size = 512, spp = 1, reference_samples = 256;
+  int size = 0, width = 512, height = 512, spp = 1, reference_samples = 256;
   int completed = 0, smoke_frames = 0;
   double last_ms = 0;
   uint64_t title_updates = 0, rendered_frames_presented = 0;
@@ -224,6 +227,17 @@ struct Viewer {
   std::ofstream metrics;
   string metrics_path;
   string scene_path = "examples/scene_cornell_box.xml";
+  string sequence_path, mesh_cache_directory;
+  bool loop_sequence = false;
+  struct SequenceFrame {
+    int number;
+    Transform camera;
+    std::vector<std::pair<Object *, Transform>> objects;
+  };
+  std::vector<SequenceFrame> sequence;
+  std::map<string, Object *> sequence_objects;
+  size_t sequence_index = 0;
+  int sequence_previous = -1, displayed_sequence_frame = -1;
   string screenshot = "viewer_capture.bmp";
   std::chrono::steady_clock::time_point started;
   const std::chrono::steady_clock::time_point presentation_clock = std::chrono::steady_clock::now();
@@ -238,6 +252,73 @@ struct Viewer {
     completion.reset();
     plane_history.free_gpu();
     session.reset();
+  }
+
+  void load_sequence(Scene *scene)
+  {
+    for (Object *object : scene->objects) {
+      if (!object->name.empty()) {
+        sequence_objects.emplace(object->name.string(), object);
+      }
+    }
+    std::ifstream input(sequence_path);
+    int frame;
+    while (input >> frame) {
+      SequenceFrame sample;
+      sample.number = frame;
+      size_t count;
+      if ((!sequence.empty() && frame <= sequence.back().number) ||
+          !read_sequence_transform(input, sample.camera) || !(input >> count))
+      {
+        throw std::runtime_error("Invalid sequence frame " + std::to_string(frame));
+      }
+      for (size_t i = 0; i < count; ++i) {
+        string name;
+        Transform transform;
+        if (!(input >> std::quoted(name)) || !read_sequence_transform(input, transform) ||
+            !sequence_objects.contains(name))
+        {
+          throw std::runtime_error("Invalid sequence object: " + name);
+        }
+        sample.objects.emplace_back(sequence_objects.at(name), transform);
+      }
+      sequence.push_back(std::move(sample));
+    }
+    if (!input.eof() || sequence.empty()) {
+      throw std::runtime_error("Cannot read sequence: " + sequence_path);
+    }
+  }
+
+  void apply_sequence_frame(Scene *scene)
+  {
+    const SequenceFrame &sample = sequence[sequence_index];
+    const bool consecutive = sequence_previous >= 0 && sample.number == sequence_previous + 1;
+    reset_temporal |= !consecutive;
+    if (!mesh_cache_directory.empty()) {
+      const string file = path_join(mesh_cache_directory, string_printf("%04d.bin", sample.number));
+      if (!update_sequence_meshes(file, sequence_objects, dlss, consecutive, scene)) {
+        throw std::runtime_error("Cannot apply mesh cache: " + file);
+      }
+    }
+    for (const auto &[object, transform] : sample.objects) {
+      if (dlss) {
+        array<Transform> motion;
+        motion.resize(3, transform);
+        motion[0] = consecutive ? object->get_tfm() : transform;
+        object->set_motion(motion);
+      }
+      object->set_tfm(transform);
+      object->tag_update(scene);
+    }
+    original_camera = sample.camera;
+    if (dlss) {
+      const Transform next = transform_translate(camera_offset) * original_camera;
+      array<Transform> motion;
+      motion.resize(3, next);
+      motion[0] = consecutive ? scene->camera->get_matrix() : next;
+      scene->camera->set_motion(motion);
+    }
+    dirty = true;
   }
 
   void initialize()
@@ -275,11 +356,28 @@ struct Viewer {
     }
     xml_read_file(session->scene.get(), scene_path.c_str());
     auto *scene = session->scene.get();
+    if (!sequence_path.empty()) {
+      load_sequence(scene);
+      scene->params.bvh_type = BVH_TYPE_DYNAMIC;
+      /* Use the same previous/current deformation motion as the sequence renderer. */
+      scene->params.background = true;
+      const int source_width = scene->camera->get_full_width();
+      const int source_height = scene->camera->get_full_height();
+      if (source_width <= 0 || source_height <= 0) {
+        throw std::runtime_error("Sequence XML has no valid camera resolution");
+      }
+      width = size ? size : source_width;
+      height = size ? std::max(1, int(std::lround(double(size) * source_height / source_width))) :
+                      source_height;
+    }
+    else if (size) {
+      width = height = size;
+    }
     if (texture_lod_override >= 0) {
       scene->integrator->set_texture_lod_method(TextureLODMethod(texture_lod_override));
     }
-    scene->camera->set_full_width(size);
-    scene->camera->set_full_height(size);
+    scene->camera->set_full_width(width);
+    scene->camera->set_full_height(height);
     scene->camera->compute_auto_viewplane();
     original_camera = scene->camera->get_matrix();
     scene->integrator->set_use_adaptive_sampling(false);
@@ -321,8 +419,8 @@ struct Viewer {
     pass->set_name(ustring("combined"));
     pass->set_type(PASS_COMBINED);
     if (dlss) pass->set_mode(PassMode::DENOISED);
-    buffers.width = buffers.full_width = size;
-    buffers.height = buffers.full_height = size;
+    buffers.width = buffers.full_width = width;
+    buffers.height = buffers.full_height = height;
     frames.configure(spp);
     if (!metrics_path.empty()) {
       path_create_directories(metrics_path);
@@ -365,7 +463,15 @@ struct Viewer {
     }
     last_title = now;
     char text[512];
-    std::snprintf(text,
+    if (!sequence.empty()) {
+      std::snprintf(text, sizeof(text),
+                    "Photara Viewer | Sequence %d / %d | %s | %.1f ms | Space pause | R replay",
+                    displayed_sequence_frame < 0 ? sequence.front().number : displayed_sequence_frame,
+                    sequence.back().number,
+                    sequence_index == sequence.size() ? "Complete" : (paused ? "Paused" : "Playing"),
+                    last_ms);
+    }
+    else std::snprintf(text,
                   sizeof(text),
                   "Photara Viewer | %s | %d spp/frame | %u %s | %.1f ms worker+GPU display | %s | "
                   "1 RT / 2 Ref | +/- spp | Space pause | WASD/QE move | R reset | F12 BMP",
@@ -391,8 +497,8 @@ struct Viewer {
     file.bfSize = DWORD(file.bfOffBits + bgra.size());
     BITMAPINFOHEADER info = {};
     info.biSize = sizeof(info);
-    info.biWidth = size;
-    info.biHeight = -size;
+    info.biWidth = width;
+    info.biHeight = -height;
     info.biPlanes = 1;
     info.biBitCount = 32;
     info.biCompression = BI_RGB;
@@ -510,6 +616,13 @@ struct Viewer {
                                   pending_frame.index);
         present_pending = true;
         ++completed;
+        if (!sequence.empty()) {
+          sequence_previous = displayed_sequence_frame = sequence[sequence_index++].number;
+          if (loop_sequence && sequence_index == sequence.size()) {
+            sequence_index = 0;
+            sequence_previous = -1;
+          }
+        }
         try_present();
         // Optional deterministic stress sequence for mode/resize/ownership tests.
         if (smoke_cycle) {
@@ -530,7 +643,7 @@ struct Viewer {
                 window, nullptr, 0, 0, 640, 480, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
           }
         }
-        title(!realtime);
+        title(!realtime || (!sequence.empty() && sequence_index == sequence.size()));
       }
     }
     if (closing) {
@@ -558,10 +671,15 @@ struct Viewer {
       pending_camera_delta = make_float3(0, 0, 0);
       dirty = true;
     }
-    if (paused || IsIconic(window) || (!realtime && !dirty)) {
+    if (paused || IsIconic(window) ||
+        (!sequence.empty() ? sequence_index == sequence.size() : (!realtime && !dirty)))
+    {
       return;
     }
     auto *scene = session->scene.get();
+    if (!sequence.empty()) {
+      apply_sequence_frame(scene);
+    }
     if (camera_sweep) {
       const float offset = sweep_base_x + ((completed >= 60 && completed < 240) ?
           0.6f * std::sin(float(completed - 60) * 2.0f * 3.14159265f / 180.0f) : 0.0f);
@@ -590,7 +708,8 @@ struct Viewer {
     reset_frame_history = dirty || !realtime;
     if (dlss_history) {
       // Camera-only movement keeps valid history; explicit cuts/mode changes reset it.
-      dlss_history->reset = reset_temporal || !realtime || stable_plane_history > 0;
+      dlss_history->reset = reset_temporal || (!realtime && sequence.empty()) ||
+                            stable_plane_history > 0;
       submitted_dlss_frames = dlss_history->dlss_frames;
     }
     submitted_temporal_reset = reset_temporal || !realtime;
@@ -698,6 +817,11 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM key, LPARAM data)
             break;
           case 'R':
             v.reset_temporal = true;
+            v.sequence_index = 0;
+            v.sequence_previous = -1;
+            if (!v.sequence.empty()) {
+              v.paused = false;
+            }
             v.camera_offset = make_float3(0, 0, 0);
             v.pending_camera_delta = make_float3(0, 0, 0);
             break;
@@ -766,8 +890,13 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM key, LPARAM data)
 }
 }  // namespace
 
+int play_viewer_video(const char *filepath);
+
 int main(int argc, char **argv)
 {
+  if (argc == 3 && string(argv[1]) == "--loop-video") {
+    return play_viewer_video(argv[2]);
+  }
   log_init(nullptr);
   if (const char *level = std::getenv("PHOTARA_LOG_LEVEL")) {
     log_level_set(level);
@@ -791,6 +920,15 @@ int main(int argc, char **argv)
       }
       else if (arg == "--spp") {
         app.spp = std::stoi(value());
+      }
+      else if (arg == "--sequence") {
+        app.sequence_path = value();
+      }
+      else if (arg == "--loop-sequence") {
+        app.loop_sequence = true;
+      }
+      else if (arg == "--mesh-cache") {
+        app.mesh_cache_directory = value();
       }
       else if (arg == "--nee-candidates") {
         app.nee_candidates = std::stoi(value());
@@ -865,9 +1003,10 @@ int main(int argc, char **argv)
         throw std::runtime_error("Unknown option: " + arg);
       }
     }
-    if (app.size < 16 || app.size > 4096 || app.spp < 1 || app.spp > 64 ||
+    if ((app.size && (app.size < 16 || app.size > 4096)) || app.spp < 1 || app.spp > 64 ||
         app.reference_samples < 1 || app.smoke_frames < 0 ||
-        (!app.realtime && app.smoke_frames > 1) ||
+        (!app.realtime && app.sequence_path.empty() && app.smoke_frames > 1) ||
+        ((!app.mesh_cache_directory.empty() || app.loop_sequence) && app.sequence_path.empty()) ||
         (app.smoke_cycle && (!app.realtime || app.smoke_frames < 26)))
     {
       throw std::runtime_error("Invalid size, sample budget or smoke frame count");
@@ -879,6 +1018,9 @@ int main(int argc, char **argv)
       app.metrics_path = "test_outputs/viewer_gpu_timings.csv";
     }
     app.initialize();
+    if (!app.sequence.empty() && size_t(app.smoke_frames) > app.sequence.size()) {
+      throw std::runtime_error("Smoke frame count exceeds the sequence length");
+    }
     WNDCLASSA wc = {};
     wc.lpfnWndProc = window_proc;
     wc.hInstance = GetModuleHandle(nullptr);
@@ -890,8 +1032,8 @@ int main(int argc, char **argv)
                                WS_OVERLAPPEDWINDOW,
                                CW_USEDEFAULT,
                                CW_USEDEFAULT,
-                               app.size + 40,
-                               app.size + 80,
+                               app.width + 40,
+                               app.height + 80,
                                nullptr,
                                nullptr,
                                wc.hInstance,
@@ -899,8 +1041,8 @@ int main(int argc, char **argv)
     if (!app.window) {
       throw std::runtime_error("Cannot create viewer window");
     }
-    app.presenter.initialize(app.window, app.size);
-    auto driver = make_unique<ViewerDisplay>(app.presenter, app.size);
+    app.presenter.initialize(app.window, app.width, app.height);
+    auto driver = make_unique<ViewerDisplay>(app.presenter, app.width, app.height);
     if (!app.session->device->should_use_graphics_interop(driver->graphics_interop_get_device(),
                                                           true))
     {

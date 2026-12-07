@@ -165,6 +165,11 @@ def configure_frame(depsgraph):
     continuous = previous is not None and previous[0] == (frame[0] - 1, 0.0) and frame[1] == 0.0
     same_topology = previous is not None and previous[1] == topology
     _last_frame_state[key] = (frame, topology)
+    if continuous and same_topology:
+        # Animation can tag lights and their dependencies on every frame.
+        # Keep the history and let reprojection validate each pixel.
+        configure(scene)
+        return
     camera = scene.camera
     invalidate = previous is not None and not same_topology
     for update in depsgraph.updates:
@@ -177,9 +182,6 @@ def configure_frame(depsgraph):
             continue
         if data.bl_rna.identifier == 'Object' and data.type == 'LIGHT':
             invalidate = True
-            continue
-        if continuous and same_topology and data.bl_rna.identifier in {
-                'Object', 'Mesh', 'Armature', 'Key', 'Curve', 'Curves', 'PointCloud'}:
             continue
         invalidate = True
     if invalidate:

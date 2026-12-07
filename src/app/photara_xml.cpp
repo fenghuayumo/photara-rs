@@ -778,6 +778,7 @@ static void xml_read_object(XMLReadState &state, const xml_node node)
   object->set_tfm(state.tfm);
 
   xml_read_node(state, object, node);
+  state.object = object;
 }
 
 /* Scene */

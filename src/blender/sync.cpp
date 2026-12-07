@@ -1115,10 +1115,9 @@ SessionParams BlenderSync::get_session_params(blender::RenderEngine &b_engine,
     params.sample_subset_length = sample_subset_length;
   }
   else {
-    params.samples = preview_samples;
-    if (params.samples == 0) {
-      params.samples = INT_MAX;
-    }
+    const DenoiseParams denoise = get_denoise_params(b_scene, nullptr, false, params.denoise_device);
+    const bool interactive_dlss = !params.headless && denoise.use && denoise.type == DENOISER_DLSS;
+    params.samples = (interactive_dlss || preview_samples == 0) ? INT_MAX : preview_samples;
     params.use_sample_subset = false;
     params.sample_subset_offset = 0;
     params.sample_subset_length = 0;

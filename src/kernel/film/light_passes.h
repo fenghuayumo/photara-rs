@@ -423,7 +423,8 @@ ccl_device_inline void film_write_emission_or_background_pass(
 
   /* Denoising albedo. */
 #  ifdef __DENOISING_FEATURES__
-  if (path_flag & PATH_RAY_DENOISING_FEATURES) {
+  if ((path_flag & PATH_RAY_DENOISING_FEATURES) &&
+      !(path_flag & PATH_RAY_DENOISING_SPECULAR_GUIDES)) {
     if (kernel_data.film.pass_denoising_albedo != PASS_UNUSED) {
       const Spectrum denoising_feature_throughput = INTEGRATOR_STATE(
           state, path, denoising_feature_throughput);

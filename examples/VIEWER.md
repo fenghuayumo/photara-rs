@@ -21,6 +21,11 @@ Double-clicking the installed executable uses `install/examples/scene_cornell_bo
 Other XML scenes can be passed as the positional argument. Window resizing scales
 the image; tracing resolution remains fixed at `--size`.
 
+To review a rendered MP4 at its original frame rate, run
+`install/photara_viewer.exe --loop-video path/to/animation.mp4`.
+Playback starts automatically and loops. Space pauses or resumes, R returns to
+the beginning, and Escape closes the window.
+
 | Control | Action |
 | --- | --- |
 | 1 / 2 | RealTime / Reference |

@@ -22,7 +22,7 @@ class ViewerPresenter {
   VkDevice device_ = VK_NULL_HANDLE;
   VkSurfaceKHR surface_ = VK_NULL_HANDLE;
   VkQueue queue_ = VK_NULL_HANDLE;
-  uint32_t family_ = 0, size_ = 0;
+  uint32_t family_ = 0, width_ = 0, height_ = 0;
   HWND window_ = nullptr;
   VkBuffer buffer_ = VK_NULL_HANDLE;
   VkBuffer history_ = VK_NULL_HANDLE;
@@ -312,10 +312,11 @@ class ViewerPresenter {
     if (instance_)
       vkDestroyInstance(instance_, nullptr);
   }
-  void initialize(HWND window, int size)
+  void initialize(HWND window, int width, int height)
   {
     window_ = window;
-    size_ = size;
+    width_ = width;
+    height_ = height;
     VkApplicationInfo app = {VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.pApplicationName = "Photara Viewer";
     app.apiVersion = VK_API_VERSION_1_1;
@@ -392,7 +393,7 @@ class ViewerPresenter {
     external.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
     VkBufferCreateInfo buffer = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     buffer.pNext = &external;
-    buffer.size = VkDeviceSize(size) * size * 8;
+    buffer.size = VkDeviceSize(width_) * height_ * 8;
     buffer.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
     check(vkCreateBuffer(device_, &buffer, nullptr, &buffer_));
     VkMemoryRequirements requirements;
@@ -408,7 +409,7 @@ class ViewerPresenter {
     check(vkAllocateMemory(device_, &allocate, nullptr, &memory_));
     check(vkBindBufferMemory(device_, buffer_, memory_, 0));
     VkBufferCreateInfo history_info = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-    history_info.size = VkDeviceSize(size) * size * 16;
+    history_info.size = VkDeviceSize(width_) * height_ * 16;
     history_info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     check(vkCreateBuffer(device_, &history_info, nullptr, &history_));
     VkMemoryRequirements history_requirements;
@@ -498,7 +499,7 @@ class ViewerPresenter {
     pass.subpassCount = 1;
     pass.pSubpasses = &subpass;
     check(vkCreateRenderPass(device_, &pass, nullptr, &pass_));
-    VkPushConstantRange constants = {VK_SHADER_STAGE_FRAGMENT_BIT, 0, 4};
+    VkPushConstantRange constants = {VK_SHADER_STAGE_FRAGMENT_BIT, 0, 8};
     VkPipelineLayoutCreateInfo layout = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     layout.setLayoutCount = 1;
     layout.pSetLayouts = &set_layout_;
@@ -623,11 +624,11 @@ class ViewerPresenter {
       history_barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
       vkCmdPipelineBarrier(command_, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &history_barrier, 0, nullptr, 0, nullptr);
-      const uint32_t constants[] = {size_, history_samples_, frame_samples_};
+      const uint32_t constants[] = {width_ * height_, history_samples_, frame_samples_};
       vkCmdBindPipeline(command_, VK_PIPELINE_BIND_POINT_COMPUTE, accumulation_);
       vkCmdBindDescriptorSets(command_, VK_PIPELINE_BIND_POINT_COMPUTE, accumulation_layout_, 0, 1, &set_, 0, nullptr);
       vkCmdPushConstants(command_, accumulation_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(constants), constants);
-      vkCmdDispatch(command_, (size_ * size_ + 255) / 256, 1, 1);
+      vkCmdDispatch(command_, (width_ * height_ + 255) / 256, 1, 1);
       VkMemoryBarrier display_barrier = {VK_STRUCTURE_TYPE_MEMORY_BARRIER};
       display_barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
       display_barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
@@ -645,16 +646,18 @@ class ViewerPresenter {
     pass.clearValueCount = 1;
     pass.pClearValues = &clear;
     vkCmdBeginRenderPass(command_, &pass, VK_SUBPASS_CONTENTS_INLINE);
-    const float side = float(std::min(extent_.width, extent_.height));
+    const float scale = std::min(float(extent_.width) / width_, float(extent_.height) / height_);
+    const float width = width_ * scale, height = height_ * scale;
     VkViewport viewport = {
-        (extent_.width - side) / 2, (extent_.height - side) / 2, side, side, 0, 1};
+        (extent_.width - width) / 2, (extent_.height - height) / 2, width, height, 0, 1};
     VkRect2D scissor = {{0, 0}, extent_};
     vkCmdSetViewport(command_, 0, 1, &viewport);
     vkCmdSetScissor(command_, 0, 1, &scissor);
     vkCmdBindPipeline(command_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
     vkCmdBindDescriptorSets(
         command_, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &set_, 0, nullptr);
-    vkCmdPushConstants(command_, layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 4, &size_);
+    const uint32_t dimensions[] = {width_, height_};
+    vkCmdPushConstants(command_, layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(dimensions), dimensions);
     vkCmdDraw(command_, 3, 1, 0, 0);
     vkCmdEndRenderPass(command_);
     ownership(false, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
@@ -704,7 +707,7 @@ inline std::vector<unsigned char> ViewerPresenter::capture()
   wait_for_reader();
   VkBuffer staging = VK_NULL_HANDLE;
   VkDeviceMemory memory = VK_NULL_HANDLE;
-  const VkDeviceSize bytes = VkDeviceSize(size_) * size_ * 8;
+  const VkDeviceSize bytes = VkDeviceSize(width_) * height_ * 8;
   try {
     VkBufferCreateInfo buffer = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     buffer.size = bytes;
@@ -750,7 +753,7 @@ inline std::vector<unsigned char> ViewerPresenter::capture()
     void *data;
     check(vkMapMemory(device_, memory, 0, bytes, 0, &data));
     const auto *half = static_cast<const uint16_t *>(data);
-    std::vector<unsigned char> pixels(size_t(size_) * size_ * 4);
+    std::vector<unsigned char> pixels(size_t(width_) * height_ * 4);
     auto decode = [](uint16_t h) {
       const unsigned exponent = (h >> 10) & 31, fraction = h & 1023;
       const float value = exponent == 0 ?
@@ -760,10 +763,10 @@ inline std::vector<unsigned char> ViewerPresenter::capture()
                                    std::ldexp(1.0f + float(fraction) / 1024, int(exponent) - 15));
       return (h & 32768) ? -value : value;
     };
-    for (uint32_t y = 0; y < size_; ++y)
-      for (uint32_t x = 0; x < size_; ++x) {
-        const size_t src = (size_t(size_ - 1 - y) * size_ + x) * 4,
-                     dst = (size_t(y) * size_ + x) * 4;
+    for (uint32_t y = 0; y < height_; ++y)
+      for (uint32_t x = 0; x < width_; ++x) {
+        const size_t src = (size_t(height_ - 1 - y) * width_ + x) * 4,
+                     dst = (size_t(y) * width_ + x) * 4;
         for (int c = 0; c < 3; ++c) {
           float v = std::max(0.0f, decode(half[src + c]));
           v = v / (1 + v);

@@ -52,7 +52,7 @@ static PyObject *photara_session_stats_func(PyObject *, PyObject *handle)
 #ifdef WITH_DLSS
   dlss_evaluations = dlss_evaluation_count();
 #endif
-  return Py_BuildValue("{sK,sO,si,sd,sO,sO,si,si,si,si,si,si,si,sd,sK,sK,sK,sK,sK,sK}",
+  return Py_BuildValue("{sK,sO,si,sd,sO,sO,si,si,si,si,si,si,si,sd,sK,sK,sK,sK,sK,sK,si,si}",
                        "dlss_evaluations", (unsigned long long)dlss_evaluations,
                        "use_denoise", scene->integrator->get_use_denoise() ? Py_True : Py_False,
                        "denoiser_type", int(scene->integrator->get_denoiser_type()),
@@ -77,5 +77,7 @@ static PyObject *photara_session_stats_func(PyObject *, PyObject *handle)
                        "objects", (unsigned long long)scene->objects.size(),
                        "shaders", (unsigned long long)scene->shaders.size(),
                        "shader_nodes", nodes,
-                       "image_texture_nodes", images);
+                       "image_texture_nodes", images,
+                       "aa_samples", scene->integrator->get_aa_samples(),
+                       "rendered_samples", owner->session->progress.get_current_sample());
 }

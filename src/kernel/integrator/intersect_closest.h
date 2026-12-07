@@ -20,7 +20,8 @@ CCL_NAMESPACE_BEGIN
 ccl_device_inline bool integrator_stable_planes_need_raytrace(KernelGlobals kg,
                                                              ConstIntegratorState state)
 {
-  return (kernel_data.film.denoising_pass_options_flag & DENOISING_PASS_STABLE_PLANES) &&
+  return (kernel_data.film.denoising_pass_options_flag &
+          (DENOISING_PASS_STABLE_PLANES | DENOISING_PASS_OPTIX_SPECULAR_GUIDES)) &&
          (INTEGRATOR_STATE(state, path, flag) & PATH_RAY_DENOISING_FEATURES) &&
          INTEGRATOR_STATE(state, path, bounce) == 0;
 }

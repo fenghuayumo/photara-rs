@@ -161,8 +161,11 @@ ccl_device_noinline int stable_planes_build(KernelGlobals kg, IntegratorState st
 #if defined(__KERNEL_GPU__) && !defined(__KERNEL_OPTIX__)
   return false;
 #else
-  if (!(kernel_data.film.denoising_pass_options_flag & DENOISING_PASS_STABLE_PLANES) ||
-      kernel_data.film.pass_stable_planes == PASS_UNUSED ||
+  const int options = kernel_data.film.denoising_pass_options_flag;
+  const bool optix_guides = (options & DENOISING_PASS_OPTIX_SPECULAR_GUIDES) != 0;
+  const bool decompose = (options & DENOISING_PASS_STABLE_PLANES) &&
+                         kernel_data.film.pass_stable_planes != PASS_UNUSED;
+  if ((!optix_guides && !decompose) ||
       kernel_data.integrator.filter_closures != 0 || kernel_data.integrator.use_caustics ||
       INTEGRATOR_STATE(state, path, bounce) != 0 ||
       INTEGRATOR_STATE(state, path, transparent_bounce) != 0 ||
@@ -183,6 +186,10 @@ ccl_device_noinline int stable_planes_build(KernelGlobals kg, IntegratorState st
   float records[STABLE_PLANE_COUNT][STABLE_PLANE_STRIDE] = {};
   Spectrum stable_radiance = zero_spectrum();
   int count = 1, allocated = 1;
+  float best_guide_weight = 0.0f;
+  bool have_guide = false;
+  float3 guide_normal = zero_float3();
+  Spectrum guide_albedo = zero_spectrum();
 
   while (count) {
     StablePlaneBranch branch = pending[--count];
@@ -194,14 +201,17 @@ ccl_device_noinline int stable_planes_build(KernelGlobals kg, IntegratorState st
       Intersection isect;
       if (!scene_intersect(kg, &branch.ray, branch.visibility, &isect)) {
         sky = true;
-        shader_setup_from_background(kg, &sd, branch.ray.P, branch.ray.D,
-                                     branch.ray.dD, branch.ray.time);
+        if (!optix_guides) {
+          shader_setup_from_background(kg, &sd, branch.ray.P, branch.ray.D,
+                                       branch.ray.dD, branch.ray.time);
+        }
       }
       else shader_setup_from_ray(kg, &sd, &branch.ray, &isect);
       /* These materials require the full path state or a nested trace. Keep
        * their emission in Fill and stop decomposition here, without discarding
        * the other branches already built. */
-      shader_supported = !(sd.shader_flag & (SD_HAS_LIGHT_PATH_NODE | SD_HAS_RAYTRACE));
+      shader_supported = !(optix_guides && sky) &&
+                         !(sd.shader_flag & (SD_HAS_LIGHT_PATH_NODE | SD_HAS_RAYTRACE));
       if (shader_supported) {
 #ifdef __SPECTRAL__
         shader_setup_wavelength(kg, &sd, state);
@@ -212,8 +222,8 @@ ccl_device_noinline int stable_planes_build(KernelGlobals kg, IntegratorState st
     }
     if (shader_supported && (sd.runtime_flag & SR_CACHE_MISS)) return 2;
     if (!sky) branch.distance += sd.ray_length;
-    shader_supported &= !(sd.shader_flag & SD_HAS_LIGHT_PATH_NODE);
-    if (shader_supported) {
+    shader_supported = shader_supported && !(sd.shader_flag & SD_HAS_LIGHT_PATH_NODE);
+    if (!optix_guides && shader_supported) {
       emission_built = true;
       if (sky) {
         const uint flags = PATH_RAY_MIS_SKIP | PATH_RAY_SINGULAR |
@@ -238,9 +248,13 @@ ccl_device_noinline int stable_planes_build(KernelGlobals kg, IntegratorState st
                               branch.transmission < kernel_data.integrator.max_transmission_bounce));
     const int lobes = can_split ? stable_plane_delta_lobes(kg, &sd, directions, weights,
                                                          &has_non_delta) : 0;
-    const bool blocked = lobes > 0 && !stable_plane_flat_static(kg, &sd);
+    if (optix_guides && !branch.depth && (lobes <= 0 || has_non_delta)) {
+      return 0;
+    }
+    const bool blocked = !optix_guides && lobes > 0 && !stable_plane_flat_static(kg, &sd);
     float3 center = sky ? branch.ray.D : sd.P, previous = center, next = center;
-    if (!sky) primitive_motion_data_without_camera(kg, &sd, &center, &previous, &next);
+    if (!optix_guides && !sky)
+      primitive_motion_data_without_camera(kg, &sd, &center, &previous, &next);
     if (blocked && branch.blocked_distance == 0.0f) {
       branch.blocked_distance = branch.distance;
       branch.blocked_previous = transform_direction(&branch.image, previous-center);
@@ -289,6 +303,33 @@ ccl_device_noinline int stable_planes_build(KernelGlobals kg, IntegratorState st
         pending[count++] = child;
       }
       if (reuse != -1) continue;
+    }
+
+    if (optix_guides) {
+      /* OptiX accepts one guide pair for the combined image. Use the strongest
+       * terminal reflection or transmission, with both guides from that hit. */
+      const float weight = average(branch.throughput);
+      if (!branch.depth || weight <= best_guide_weight) continue;
+      best_guide_weight = weight;
+      have_guide = shader_supported && lobes == 0 &&
+                   !(sd.shader_flag & SD_HAS_VOLUME) &&
+                   !(sd.runtime_flag & (SR_TRANSPARENT | SR_HOLDOUT | SR_RAY_PORTAL)) &&
+                   !(sd.object_flag & SD_OBJECT_HOLDOUT_MASK);
+      if (!have_guide) continue;
+
+      float3 normal = zero_float3();
+      guide_albedo = zero_spectrum();
+      for (int i = 0; i < sd.num_closure; ++i) {
+        const ccl_private ShaderClosure *sc = &sd.closure[i];
+        if (!CLOSURE_IS_BSDF_OR_BSSRDF(sc->type)) continue;
+        const Spectrum albedo = closure_albedo(kg, &sd, sc, true, true);
+        guide_albedo += albedo;
+        normal += sc->N * average(albedo);
+      }
+      have_guide = (sd.runtime_flag & (SR_BSDF | SR_BSSRDF)) != 0;
+      guide_normal = transform_direction(&kernel_data.cam.worldtocamera,
+          transform_direction(&branch.image, safe_normalize_fallback(normal, sd.N)));
+      continue;
     }
 
     float *r = records[branch.plane];
@@ -353,6 +394,19 @@ ccl_device_noinline int stable_planes_build(KernelGlobals kg, IntegratorState st
   }
 
   ccl_global float *buffer = film_pass_pixel_render_buffer(kg, state, render_buffer);
+  if (optix_guides) {
+    if (!have_guide) return 0;
+    if (kernel_data.film.pass_denoising_albedo != PASS_UNUSED) {
+      film_write_pass_float3(buffer + kernel_data.film.pass_denoising_albedo,
+                             saturate(spectrum_to_rgb(guide_albedo)));
+    }
+    if (kernel_data.film.pass_denoising_normal != PASS_UNUSED) {
+      film_write_pass_float3(buffer + kernel_data.film.pass_denoising_normal,
+                             safe_normalize(guide_normal));
+    }
+    INTEGRATOR_STATE_WRITE(state, path, flag) |= PATH_RAY_DENOISING_SPECULAR_GUIDES;
+    return 1;
+  }
   /* Transactional commit: a cache miss or unsupported camera cannot leave half
    * a tree or suppress Fill emission without its matching stable contribution. */
   for (int p = 0; p < STABLE_PLANE_COUNT; ++p)

@@ -67,6 +67,7 @@ def tick():
             matches = stats['use_denoise'] == enabled
             if enabled:
                 matches = matches and stats['denoiser_type'] == 8
+                matches = matches and stats['stable_planes'] and stats['aa_samples'] == 1
                 matches = matches and abs(stats['denoiser_upscale_factor'] - factor) < 1e-5
                 matches = matches and stats['dlss_evaluations'] > state['baseline'] + 1
             if matches:

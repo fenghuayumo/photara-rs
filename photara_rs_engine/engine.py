@@ -55,6 +55,12 @@ def _final_sampling_options(settings):
                 adaptive_sampling=settings.adaptive_sampling and minimum == 0)
 
 
+def _viewport_samples(settings):
+    if settings.viewport_denoise and settings.viewport_denoiser == 'DLSS':
+        return 1
+    return max(1, int(settings.viewport_samples))
+
+
 def _sampling_options(settings, viewport=False):
     prefix = 'viewport_' if viewport else ''
     return dict(noise_threshold=getattr(settings, prefix + 'adaptive_threshold'),
@@ -347,7 +353,7 @@ class ViewportState:
 
         blender_scene = bpy.context.scene
         settings = blender_scene.photara_rs
-        self.samples = max(1, int(settings.viewport_samples))
+        self.samples = _viewport_samples(settings)
         self.current_samples = 1
         self.seed = int(settings.seed)
 
@@ -507,7 +513,7 @@ class ViewportState:
             tuple(value for row in region_data.window_matrix for value in row),
             ViewportState._world_signature(context),
             tuple(_film_options(context.scene).values()),
-            context.scene.photara_rs.viewport_samples,
+            _viewport_samples(context.scene.photara_rs),
             tuple(_sampling_options(context.scene.photara_rs, viewport=True).values()),
             context.scene.photara_rs.seed,
         )
@@ -566,7 +572,7 @@ class ViewportState:
             return
         blender_scene = bpy.context.scene
         settings = blender_scene.photara_rs
-        self.samples = max(1, int(settings.viewport_samples))
+        self.samples = _viewport_samples(settings)
         self.seed = int(settings.seed)
         self.current_samples = self.samples
         self._preview_revision = 0

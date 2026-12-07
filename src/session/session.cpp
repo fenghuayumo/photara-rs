@@ -811,8 +811,16 @@ bool Session::update_scene(const bool reset_samples)
    * the initial configuration when Session is created where the `set_samples()` is not used.
    *
    * NOTE: Unless reset was requested only allow increasing number of samples. */
-  if (reset_samples || scene->integrator->get_aa_samples() < params.samples) {
-    scene->integrator->set_aa_samples(params.samples);
+  Integrator *integrator = scene->integrator;
+  const bool interactive_dlss = !params.headless && !params.background && !params.stop_when_done &&
+                                integrator->get_use_denoise() &&
+                                integrator->get_denoiser_type() == DENOISER_DLSS;
+  if (interactive_dlss) {
+    /* The scheduler starts a new one-sample buffer for every reconstruction. */
+    integrator->set_aa_samples(1);
+  }
+  else if (reset_samples || integrator->get_aa_samples() < params.samples) {
+    integrator->set_aa_samples(params.samples);
   }
 
   if (params.realtime_frame) {

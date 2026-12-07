@@ -176,13 +176,20 @@ animated lighting are not validated by it.
 
 ## Stable Planes
 
-OptiX, DLSS and one sample per output frame automatically select one Stable
-Planes implementation. This includes the viewer, Python API and Blender sessions.
-There is no mirror-only override, guide-only mode or enabling socket. The retired
+An OptiX render device with DLSS denoising and one sample per output frame
+automatically selects Stable Planes decomposition. This includes the viewer,
+Python API and Blender sessions. The retired
 `--stable-planes` / `--stable-mirror-guide` switches are no longer accepted.
-Multisample reference renders retain the ordinary integrator, without writing
-unfiltered plane metadata from concurrent samples. Motion blur and shadow
-catchers also use the ordinary integrator.
+
+On the OptiX render device, the OptiX denoiser also uses the Stable Planes
+traversal when albedo guidance and Follow Reflections are enabled. For a
+near-perfect mirror or clear glass, it selects the strongest terminal branch
+and uses that surface's albedo and normal to guide combined-image denoising.
+This works across sample counts. Rough interfaces and unsupported paths use the
+regular denoising guides.
+
+DLSS skips decomposition for multisample reference renders, motion blur and
+shadow catchers.
 
 The implementation follows RTXPT's Build / Fill decomposition inside Photara's
 wavefront integrator. Build runs at the primary OptiX surface before any Fill

@@ -97,9 +97,9 @@ if(WITH_CYCLES_STANDALONE)
   # Minimal Windows app example, independent of the optional SDL/OpenGL viewer.
   option(PHOTARA_BUILD_VIEWER "Build the Vulkan viewer example (requires glslc)" ON)
   if(WIN32 AND PHOTARA_BUILD_VIEWER)
-    add_executable(photara_viewer WIN32 photara_viewer.cpp photara_xml.cpp)
+    add_executable(photara_viewer WIN32 photara_viewer.cpp viewer_video.cpp photara_xml.cpp)
     target_include_directories(photara_viewer SYSTEM PRIVATE "${CMAKE_SOURCE_DIR}/lib/windows_x64/vulkan/include")
-    target_link_libraries(photara_viewer PRIVATE ${LIB} user32 winmm
+    target_link_libraries(photara_viewer PRIVATE ${LIB} user32 winmm ole32 mfplay
       "${CMAKE_SOURCE_DIR}/lib/windows_x64/vulkan/lib/vulkan-1.lib")
     find_program(PHOTARA_GLSLC glslc HINTS "$ENV{VULKAN_SDK}/Bin" REQUIRED)
     foreach(stage vert frag comp)

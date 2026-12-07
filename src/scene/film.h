@@ -57,6 +57,8 @@ class Film : public Node {
   NODE_SOCKET_API(bool, denoising_pass_use_albedo_roughness_weighting);
 
  private:
+    bool use_optix_specular_guides(const Scene *scene) const;
+
   size_t filter_table_offset_;
   bool prev_have_uv_pass = false;
   bool prev_have_motion_pass = false;

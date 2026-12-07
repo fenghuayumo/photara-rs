@@ -165,7 +165,9 @@ ccl_device_forceinline void film_write_denoising_features_surface(KernelGlobals 
       film_write_pass_float(buffer + kernel_data.film.pass_denoising_depth, denoising_depth);
     }
 
-    if (kernel_data.film.pass_denoising_normal != PASS_UNUSED && feature_weight > 0.0f) {
+    const bool write_guides = !(path_flag & PATH_RAY_DENOISING_SPECULAR_GUIDES) &&
+                              feature_weight > 0.0f;
+    if (kernel_data.film.pass_denoising_normal != PASS_UNUSED && write_guides) {
       /* Transform normal into camera space. */
       const Transform worldtocamera = kernel_data.cam.worldtocamera;
       float3 denoising_normal = transform_direction(&worldtocamera, normal);
@@ -176,7 +178,7 @@ ccl_device_forceinline void film_write_denoising_features_surface(KernelGlobals 
       film_write_pass_float3(buffer + kernel_data.film.pass_denoising_normal, denoising_normal);
     }
 
-    if (kernel_data.film.pass_denoising_albedo != PASS_UNUSED && feature_weight > 0.0f) {
+    if (kernel_data.film.pass_denoising_albedo != PASS_UNUSED && write_guides) {
       const Spectrum denoising_albedo = ensure_finite(diffuse_albedo * feature_weight *
                                                       denoising_feature_throughput);
       film_write_pass_spectrum(buffer + kernel_data.film.pass_denoising_albedo, denoising_albedo);
@@ -275,6 +277,10 @@ ccl_device_forceinline void film_write_denoising_features_volume(KernelGlobals k
 
   const Spectrum denoising_feature_throughput = INTEGRATOR_STATE(
       state, path, denoising_feature_throughput);
+
+  if (INTEGRATOR_STATE(state, path, flag) & PATH_RAY_DENOISING_SPECULAR_GUIDES) {
+    return;
+  }
 
   if (scatter && kernel_data.film.pass_denoising_normal != PASS_UNUSED) {
     /* Assume scatter is sufficiently diffuse to stop writing denoising features. */

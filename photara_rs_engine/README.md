@@ -45,12 +45,17 @@ Multiple layers use separate resets rather than sharing radiance across layers.
 Reprojection runs on GPU before denoising, using the shared bounded raw-frame
 implementation. There is no reconstruction pixel readback; Blender's final result
 transfer and video encoding still have their usual costs. Native-resolution
-OptiX, OIDN, DLSS and output without denoising are supported. Experimental
-stable-plane decomposition is not implicitly enabled by selecting DLSS. This is temporal
-reconstruction, with the core's reflection/transmission and visibility limitations.
+OptiX, OIDN, DLSS and output without denoising are supported. A final render
+accumulates the requested samples for each frame before denoising. DLSS can
+enable Stable Planes when the effective frame budget is 1 SPP.
 Perspective, single-view output is currently required; motion blur, render border
 and DLSS upscaling report errors. Adaptive stopping and time limits are disabled
 for RealTime final frames so Samples remains the fixed per-frame budget.
+
+In the rendered viewport, DLSS traces one sample per pixel per update. The
+native Blender session keeps issuing updates so DLSS can accumulate temporal
+history. The viewport sample limit applies when using OptiX, OpenImageDenoise,
+or no denoiser.
 
 Validation: `scripts/test_blender_realtime_output.py` exercises a still, three-frame
 PNG sequence, H.264 video, all three denoisers, and return to Reference. GPU history

@@ -38,8 +38,10 @@ def draw_sampling(layout, settings, viewport=False):
     prefix = 'viewport_' if viewport else ''
     enabled = getattr(settings, prefix + 'adaptive_sampling')
     dlss = viewport and settings.viewport_denoise and settings.viewport_denoiser == 'DLSS'
+    if dlss:
+        layout.label(text='DLSS traces 1 SPP per update')
+        return
     heading = layout.column(align=True, heading="Noise Threshold")
-    heading.active = not dlss
     row = heading.row(align=True)
     row.prop(settings, prefix + 'adaptive_sampling', text='')
     sub = row.row()
@@ -49,7 +51,6 @@ def draw_sampling(layout, settings, viewport=False):
     col.prop(settings, 'viewport_samples' if viewport else 'samples', text='Max Samples' if enabled else 'Samples')
     if enabled:
         row = col.row()
-        row.active = not dlss
         row.prop(settings, prefix + 'adaptive_min_samples', text='Min Samples')
     if not viewport:
         col.prop(settings, 'time_limit')

@@ -3,10 +3,15 @@
  * SPDX-License-Identifier: Apache-2.0 */
 
 #include <cstdio>
+#include <fstream>
+#include <iomanip>
+#include <map>
 
 #include "device/device.h"
+#include "integrator/denoiser.h"
 #include "scene/camera.h"
 #include "scene/integrator.h"
+#include "scene/object.h"
 #include "scene/scene.h"
 #include "session/buffers.h"
 #include "session/session.h"
@@ -17,10 +22,8 @@
 #include "util/progress.h"
 #include "util/string.h"
 #include "util/system.h"
-#ifdef WITH_CYCLES_STANDALONE_GUI
-#  include "util/time.h"
-#  include "util/transform.h"
-#endif
+#include "util/time.h"
+#include "util/transform.h"
 #include "util/unique_ptr.h"
 #include "util/photara_version.h"
 #include "util/version.h"
@@ -29,6 +32,7 @@
 #  include "hydra/file_reader.h"
 #endif
 
+#include "app/photara_sequence.h"
 #include "app/photara_xml.h"
 #include "realtime/frame_scheduler.h"
 #include "app/oiio_output_driver.h"
@@ -56,6 +60,9 @@ struct Options {
   bool show_help, interactive, pause;
   string output_filepath;
   string output_pass;
+  string sequence_filepath;
+  string mesh_cache_directory;
+  bool dlss = false;
 } options;
 
 static void session_print(const string &str)
@@ -120,6 +127,15 @@ static void scene_init()
     xml_read_file(options.scene, options.filepath.c_str());
   }
 
+  if (!options.sequence_filepath.empty()) {
+    options.scene->params.bvh_type = BVH_TYPE_DYNAMIC;
+  }
+  if (options.dlss) {
+    options.scene->integrator->set_use_denoise(true);
+    options.scene->integrator->set_denoiser_type(DENOISER_DLSS);
+    options.scene->integrator->set_use_pixel_jitter(true);
+  }
+
   if (!options.texture_lod.empty()) {
     options.scene->integrator->set_texture_lod_method(
         options.texture_lod == "RAY_CONES" ? TEXTURE_LOD_RAY_CONES : TEXTURE_LOD_RAY_DIFFERENTIALS);
@@ -178,8 +194,96 @@ static void session_init()
   pass->set_name(ustring(options.output_pass.c_str()));
   pass->set_type(PASS_COMBINED);
 
-  options.session->reset(options.session_params, session_buffer_params());
-  options.session->start();
+  if (options.sequence_filepath.empty()) {
+    options.session->reset(options.session_params, session_buffer_params());
+    options.session->start();
+  }
+}
+
+static bool render_sequence()
+{
+  std::ifstream input(options.sequence_filepath);
+  if (!input) {
+    fprintf(stderr, "Cannot open the sequence manifest\n");
+    return false;
+  }
+  std::map<string, Object *> objects;
+  for (Object *object : options.scene->objects) {
+    if (!object->name.empty()) {
+      objects.emplace(object->name.string(), object);
+    }
+  }
+  int frame;
+  int previous = -1;
+  const auto history = options.dlss ? std::make_shared<DenoiseTemporalHistory>() : nullptr;
+  options.session->set_denoise_temporal_history(history);
+  while (input >> frame) {
+    const double start = time_dt();
+    Transform matrix;
+    size_t count;
+    if (frame <= previous || !read_sequence_transform(input, matrix) || !(input >> count)) {
+      fprintf(stderr, "Invalid sequence frame %d\n", frame);
+      return false;
+    }
+    const bool consecutive = previous >= 0 && frame == previous + 1;
+    if (!options.mesh_cache_directory.empty()) {
+      const string path = path_join(options.mesh_cache_directory, string_printf("%04d.bin", frame));
+      if (!update_sequence_meshes(path, objects, bool(history), consecutive, options.scene)) {
+        fprintf(stderr, "Cannot apply mesh cache: %s\n", path.c_str());
+        return false;
+      }
+    }
+    if (history) {
+      array<Transform> motion;
+      motion.resize(3, matrix);
+      motion[0] = consecutive ? options.scene->camera->get_matrix() : matrix;
+      options.scene->camera->set_motion(motion);
+      history->reset = !consecutive;
+    }
+    options.scene->camera->set_matrix(matrix);
+    for (size_t i = 0; i < count; ++i) {
+      string name;
+      if (!(input >> std::quoted(name)) || !read_sequence_transform(input, matrix) ||
+          !objects.contains(name))
+      {
+        fprintf(stderr, "Invalid object update in frame %d: %s\n", frame, name.c_str());
+        return false;
+      }
+      Object *object = objects.at(name);
+      if (history) {
+        array<Transform> motion;
+        motion.resize(3, matrix);
+        motion[0] = consecutive ? object->get_tfm() : matrix;
+        object->set_motion(motion);
+      }
+      object->set_tfm(matrix);
+      object->tag_update(options.scene);
+    }
+    const string filename = string_printf("%s%04d.exr", options.output_filepath.c_str(), frame);
+    options.session->set_output_driver(
+        make_unique<OIIOOutputDriver>(filename, options.output_pass, session_print));
+    const uint64_t dlss_frames = history ? history->dlss_frames : 0;
+    options.session->reset(options.session_params, session_buffer_params());
+    options.session->start();
+    options.session->wait();
+    if (options.session->progress.get_error()) {
+      fprintf(stderr, "%s\n", options.session->progress.get_error_message().c_str());
+      return false;
+    }
+    if (history && history->dlss_frames == dlss_frames) {
+      fprintf(stderr, "DLSS did not complete on frame %d\n", frame);
+      return false;
+    }
+    printf("\nFRAME_TIME %d %.6f\n", frame, time_dt() - start);
+    fflush(stdout);
+    previous = frame;
+  }
+  if (history) {
+    printf("DLSS_FRAMES %llu REUSES %llu\n",
+           static_cast<unsigned long long>(history->dlss_frames),
+           static_cast<unsigned long long>(history->dlss_reuses));
+  }
+  return previous >= 0 && input.eof();
 }
 
 static void session_exit()
@@ -461,6 +565,13 @@ static void options_parse(const int argc, const char **argv)
   ap.arg("--output %s:OUTPUT").help("File path to write output image").action([&](auto argv) {
     parse_string(argv, &options.output_filepath);
   });
+  ap.arg("--sequence %s:MANIFEST")
+      .help("Render camera and object transforms in one background session; --output is a prefix")
+      .action([&](auto argv) { parse_string(argv, &options.sequence_filepath); });
+  ap.arg("--dlss", &options.dlss).help("Enable DLSS Ray Reconstruction");
+  ap.arg("--mesh-cache %s:DIRECTORY")
+      .help("Apply triangle mesh caches when rendering a sequence")
+      .action([&](auto argv) { parse_string(argv, &options.mesh_cache_directory); });
   ap.arg("--threads %d:THREADS").help("Render threads").action([&](auto argv) {
     parse_int(argv, &options.session_params.threads);
   });
@@ -558,6 +669,16 @@ static void options_parse(const int argc, const char **argv)
 #ifndef WITH_CYCLES_STANDALONE_GUI
   options.session_params.background = true;
 #endif
+  if (!options.mesh_cache_directory.empty() && options.sequence_filepath.empty()) {
+    fprintf(stderr, "--mesh-cache requires --sequence\n");
+    exit(EXIT_FAILURE);
+  }
+  if (!options.sequence_filepath.empty() &&
+      (!options.session_params.background || options.output_filepath.empty()))
+  {
+    fprintf(stderr, "A sequence requires --background and an --output prefix\n");
+    exit(EXIT_FAILURE);
+  }
 
   if (options.session_params.tile_size > 0) {
     options.session_params.use_auto_tile = true;
@@ -607,6 +728,13 @@ static void options_parse(const int argc, const char **argv)
     fprintf(stderr, "No file path specified\n");
     exit(EXIT_FAILURE);
   }
+  if (options.dlss) {
+    if (!Denoiser::is_device_supported(DENOISER_DLSS, options.session_params.device)) {
+      fprintf(stderr, "DLSS is unavailable on the selected device\n");
+      exit(EXIT_FAILURE);
+    }
+    options.session_params.denoise_device = options.session_params.device;
+  }
 }
 
 CCL_NAMESPACE_END
@@ -623,7 +751,14 @@ int main(const int argc, const char **argv)
 #ifdef WITH_CYCLES_STANDALONE_GUI
   if (options.session_params.background) {
 #endif
+    const double load_start = time_dt();
     session_init();
+    if (!options.sequence_filepath.empty()) {
+      printf("SCENE_LOAD %.6f\n", time_dt() - load_start);
+      const bool success = render_sequence();
+      session_exit();
+      return success ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
     options.session->wait();
     session_exit();
 #ifdef WITH_CYCLES_STANDALONE_GUI

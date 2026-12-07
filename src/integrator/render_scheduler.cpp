@@ -20,6 +20,7 @@ CCL_NAMESPACE_BEGIN
 
 RenderScheduler::RenderScheduler(TileManager &tile_manager, const SessionParams &params)
     : headless_(params.headless),
+      live_viewport_(!params.headless && !params.background && !params.stop_when_done),
       preview_update_interval_(params.preview_update_interval),
       background_(params.background),
       pixel_size_(params.pixel_size),
@@ -886,6 +887,10 @@ static inline uint round_num_samples_to_power_of_2(const uint num_samples)
 
 int RenderScheduler::get_num_samples_to_path_trace() const
 {
+  if (is_denoiser_interactive()) {
+    return 1;
+  }
+
   if (state_.resolution_divider != pixel_size_) {
     return get_num_samples_during_navigation(state_.resolution_divider);
   }
@@ -1057,12 +1062,8 @@ bool RenderScheduler::work_need_denoise(bool &delayed, bool &ready_to_display)
     return true;
   }
 
-  if (background_ && headless_) {
-    /* Offline render, only denoise when rendering the last sample.
-     * Embedded viewport sessions also use background mode, but have a display
-     * and must denoise intermediate frames while navigating. */
-    /* TODO(sergey): Follow similar logic to viewport, giving an overview of how final denoised
-     * image looks like even for the background rendering. */
+  if (background_) {
+    /* Final renders denoise after tracing the frame, including F12 renders. */
     return false;
   }
 
@@ -1269,7 +1270,7 @@ bool RenderScheduler::is_denoiser_interactive() const
 {
   /* Offline output must accumulate all requested samples before reconstruction.
    * The interactive path resets the accumulation buffer on each update. */
-  return !headless_ && denoiser_params_.use && denoiser_params_.type == DENOISER_DLSS;
+  return live_viewport_ && denoiser_params_.use && denoiser_params_.type == DENOISER_DLSS;
 }
 
 bool RenderScheduler::work_is_usable_for_first_render_estimation(const RenderWork &render_work)
